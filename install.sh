@@ -1,53 +1,49 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# One-time setup on the Raspberry Pi (safe to re-run): system packages, I2C,
+# and the systemd service. Run it from the cloned repo as the user the
+# service should run as:  ./install.sh
+set -euo pipefail
 
-echo "Installing BME280 monitoring system..."
+cd "$(dirname "$(readlink -f "$0")")"
+SERVICE=bme280-web.service
+PORT=8000
+RUN_USER=$(id -un)
+APP_DIR=$(pwd)
 
-# Create necessary directories
-mkdir -p data logs
+# Debian packages matching the pins in requirements.txt.
+APT_PACKAGES=(python3-fastapi python3-uvicorn python3-smbus2 python3-bme280 i2c-tools curl)
 
-# Install Python dependencies system-wide (you may need sudo for this)
-echo "Installing Python dependencies..."
-echo "Note: You may need to install these packages manually with apt or pip3 --user"
-echo "Required packages: fastapi uvicorn smbus2 bme280"
+echo "==> Installing system packages"
+sudo apt-get update -qq
+sudo apt-get install -y -qq "${APT_PACKAGES[@]}"
 
-# Check if packages are available
-python3 -c "import fastapi, uvicorn, smbus2, bme280" 2>/dev/null
-if [ $? -eq 0 ]; then
-    echo "✓ All Python dependencies are available"
-else
-    echo "⚠ Some dependencies missing. Install with:"
-    echo "  pip3 install --user fastapi uvicorn[standard] smbus2 bme280"
-    echo "  OR try: sudo apt install python3-fastapi python3-uvicorn"
-    echo ""
-    read -p "Continue anyway? (y/N) " -n 1 -r
-    echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
+echo "==> Enabling I2C"
+if command -v raspi-config >/dev/null; then
+    sudo raspi-config nonint do_i2c 0
 fi
+sudo usermod -aG i2c "$RUN_USER"
 
-# Copy systemd service file
-echo "Installing systemd service..."
-sudo cp systemd/bme280-web.service /etc/systemd/system/
+mkdir -p data
 
-# Reload systemd and enable service
+echo "==> Installing $SERVICE (user: $RUN_USER, dir: $APP_DIR)"
+sed -e "s|^User=.*|User=$RUN_USER|" \
+    -e "s|^WorkingDirectory=.*|WorkingDirectory=$APP_DIR|" \
+    "systemd/$SERVICE" | sudo tee "/etc/systemd/system/$SERVICE" >/dev/null
 sudo systemctl daemon-reload
-sudo systemctl enable bme280-web.service
+sudo systemctl enable --quiet "$SERVICE"
+sudo systemctl restart "$SERVICE"
 
-# Start service
-echo "Starting service..."
-sudo systemctl start bme280-web.service
-
-# Wait a moment and check status
-sleep 3
-
-echo "Checking service status..."
-sudo systemctl status bme280-web.service --no-pager -l
-
-echo ""
-echo "Installation complete!"
-echo "Dashboard available at: http://$(hostname -I | cut -d' ' -f1):8000"
-echo "Or try: http://raspberrypi.local:8000"
-echo ""
-echo "To check logs:"
-echo "  sudo journalctl -u bme280-web.service -f"
+echo "==> Waiting for the service to report healthy"
+for _ in $(seq 1 45); do
+    sleep 1
+    if curl -fs "http://localhost:$PORT/api/health" >/dev/null; then
+        echo "OK. Dashboard: http://$(hostname).local:$PORT"
+        exit 0
+    fi
+done
+echo "Service did not become healthy within 45 s:" >&2
+curl -s "http://localhost:$PORT/api/health" >&2 || true
+echo >&2
+sudo journalctl -u "$SERVICE" -n 20 --no-pager >&2
+echo "(If I2C was just enabled, a reboot may be needed.)" >&2
+exit 1

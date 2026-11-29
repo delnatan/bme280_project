@@ -1,4 +1,16 @@
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-smbus2==0.4.3
-bme280==0.1.4
+# Runtime dependencies.
+#
+# On the Pi these come from Debian bookworm apt packages (install.sh installs
+# them), not pip. The pins below mirror those versions so a local virtualenv
+# behaves like the Pi:
+#   python3-fastapi 0.92.0    python3-starlette 0.26.1   python3-uvicorn 0.17.6
+#   python3-pydantic 1.10.4   python3-smbus2 0.4.2       python3-bme280 0.2.4
+#
+# Debian patches fastapi 0.92 to accept starlette 0.26.1; stock fastapi 0.92
+# requires starlette <0.26, so 0.25.0 is the closest pip-installable match.
+fastapi==0.92.0
+starlette==0.25.0
+uvicorn==0.17.6
+pydantic==1.10.4
+smbus2==0.4.2
+RPi.bme280==0.2.4
