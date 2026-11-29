@@ -1,416 +1,995 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BME280 Monitor</title>
-    <script src="/vendor/chart-4.4.7.umd.js"></script>
-    <style>
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<title>StiltPi Climate</title>
+<script src="/vendor/chart-4.4.7.umd.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-        :root {
-            --bg:      #f1f5f9;
-            --card:    #ffffff;
-            --seg-bg:  #e2e8f0;
-            --text:    #1e293b;
-            --muted:   #64748b;
-            --red:     #ef4444;
-            --blue:    #3b82f6;
-            --green:   #10b981;
-        }
+  /* ── Tokens ── (series: blue / orange / aqua — validated all-pairs, both modes) */
+  :root {
+    color-scheme: light;
+    --page:      #f9f9f7;
+    --surface:   #fcfcfb;
+    --ink:       #0b0b0b;
+    --ink-2:     #52514e;
+    --muted:     #6f6d68;
+    --grid:      #e1e0d9;
+    --axis:      #c3c2b7;
+    --ring:      rgba(11,11,11,0.10);
+    --wash:      rgba(11,11,11,0.05);
+    --s-temp:    #eb6834;
+    --s-hum:     #2a78d6;
+    --s-pres:    #1baf7a;
+    --warn-bg:   #fff4d6;
+    --warn-ink:  #6b4a00;
+    --warn-line: #fab219;
+    --focus:     #2a78d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --page:      #0d0d0d;
+      --surface:   #1a1a19;
+      --ink:       #f0efec;
+      --ink-2:     #c3c2b7;
+      --muted:     #9a988f;
+      --grid:      #2c2c2a;
+      --axis:      #383835;
+      --ring:      rgba(255,255,255,0.10);
+      --wash:      rgba(255,255,255,0.06);
+      --s-temp:    #d95926;
+      --s-hum:     #3987e5;
+      --s-pres:    #199e70;
+      --warn-bg:   #3a2e0f;
+      --warn-ink:  #ffd98a;
+      --warn-line: #fab219;
+      --focus:     #3987e5;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page:      #0d0d0d;
+    --surface:   #1a1a19;
+    --ink:       #f0efec;
+    --ink-2:     #c3c2b7;
+    --muted:     #9a988f;
+    --grid:      #2c2c2a;
+    --axis:      #383835;
+    --ring:      rgba(255,255,255,0.10);
+    --wash:      rgba(255,255,255,0.06);
+    --s-temp:    #d95926;
+    --s-hum:     #3987e5;
+    --s-pres:    #199e70;
+    --warn-bg:   #3a2e0f;
+    --warn-ink:  #ffd98a;
+    --warn-line: #fab219;
+    --focus:     #3987e5;
+  }
 
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            padding: 24px 16px;
-        }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--page);
+    color: var(--ink);
+    line-height: 1.4;
+    padding: 20px 16px 40px;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  .muted { color: var(--muted); }
+  button, input, a { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
 
-        .wrap { max-width: 960px; margin: 0 auto; }
+  .card {
+    background: var(--surface);
+    border-radius: 14px;
+    box-shadow: 0 0 0 1px var(--ring);
+  }
 
-        /* ── Header ── */
-        header { margin-bottom: 20px; }
-        header h1 { font-size: 1.25rem; font-weight: 700; }
-        #status { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+  /* ── Header ── */
+  .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  .top h1 { font-size: 1.2rem; font-weight: 650; letter-spacing: -0.01em; }
+  #status { font-size: 0.82rem; color: var(--ink-2); margin-top: 2px; }
+  .btn {
+    border: none; background: var(--surface); box-shadow: 0 0 0 1px var(--ring);
+    border-radius: 8px; padding: 6px 12px; font-size: 0.82rem; cursor: pointer;
+    text-decoration: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn:hover { background: var(--wash); }
+  .btn[aria-pressed="true"], .btn[aria-expanded="true"] { background: var(--wash); }
 
-        #stale {
-            display: none;
-            background: #fef3c7;
-            color: #92400e;
-            border: 1px solid #fcd34d;
-            border-radius: 10px;
-            padding: 10px 14px;
-            font-size: 0.85rem;
-            margin-bottom: 14px;
-        }
-        #stale.show { display: block; }
+  /* ── Settings ── */
+  #settings { padding: 14px 16px; margin-bottom: 16px; display: grid; gap: 12px 24px;
+              grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+  #settings[hidden] { display: none; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field > span { font-size: 0.75rem; color: var(--muted); font-weight: 500; }
+  .field input[type=number] {
+    width: 100%; max-width: 160px; padding: 5px 8px; border-radius: 7px; border: none;
+    background: var(--page); box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .field small { font-size: 0.72rem; color: var(--muted); }
 
-        /* ── Reading cards ── */
-        .cards {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 14px;
-            margin-bottom: 14px;
-        }
-        @media (max-width: 480px) { .cards { grid-template-columns: 1fr; } }
+  /* Segmented control */
+  .seg { display: inline-flex; flex-wrap: wrap; background: var(--wash); border-radius: 9px; padding: 3px; gap: 2px; }
+  .seg button {
+    padding: 4px 10px; border-radius: 7px; border: none; background: transparent;
+    color: var(--ink-2); font-size: 0.8rem; font-weight: 500; cursor: pointer; white-space: nowrap;
+  }
+  .seg button:hover:not([aria-pressed="true"]) { color: var(--ink); }
+  .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--ring); }
 
-        .card {
-            background: var(--card);
-            border-radius: 12px;
-            padding: 18px 20px;
-            border-top: 3px solid var(--seg-bg);
-            box-shadow: 0 1px 3px rgba(0,0,0,0.07);
-        }
-        .card.t { border-top-color: var(--red); }
-        .card.h { border-top-color: var(--blue); }
-        .card.p { border-top-color: var(--green); }
+  /* ── Stale banner ── */
+  #stale {
+    display: none; margin-bottom: 16px; padding: 10px 14px; border-radius: 10px; font-size: 0.85rem;
+    background: var(--warn-bg); color: var(--warn-ink); box-shadow: inset 3px 0 0 var(--warn-line);
+  }
+  #stale.show { display: block; }
 
-        .card-val { font-size: 2rem; font-weight: 700; line-height: 1.1; }
-        .card.t .card-val { color: var(--red); }
-        .card.h .card-val { color: var(--blue); }
-        .card.p .card-val { color: var(--green); }
+  /* ── Current-reading tiles ── */
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); margin-bottom: 12px; }
+  .tile { padding: 16px 18px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .tile-head { display: flex; align-items: center; gap: 8px; }
+  .key { width: 12px; height: 3px; border-radius: 2px; background: var(--c); flex: none; }
+  .tile h2 { font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+  .value { display: flex; align-items: baseline; gap: 4px; }
+  .value .num { font-size: 2.4rem; font-weight: 650; letter-spacing: -0.02em; line-height: 1; }
+  .value .unit { font-size: 1rem; color: var(--ink-2); font-weight: 500; }
+  .delta { font-size: 0.82rem; color: var(--ink-2); min-height: 1.2em; }
+  .spark { width: 100%; height: 40px; display: block; overflow: visible; }
+  .spark path { fill: none; stroke: var(--c); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .spark circle { fill: var(--c); stroke: var(--surface); stroke-width: 2; }
+  .range { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
+           font-size: 0.75rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .track { position: relative; height: 4px; border-radius: 2px; background: var(--grid); }
+  .mark { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+          background: var(--c); box-shadow: 0 0 0 2px var(--surface); transform: translate(-50%, -50%); }
+  .range-cap { font-size: 0.7rem; color: var(--muted); text-align: center; margin-top: -4px; }
 
-        .card-lbl {
-            font-size: 0.72rem;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--muted);
-            margin-top: 6px;
-        }
+  /* ── Derived values ── */
+  .derived { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 20px; }
+  .mini { padding: 12px 14px; min-width: 0; }
+  .mini-lbl { font-size: 0.72rem; color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.04em; }
+  .mini-val { font-size: 1.25rem; font-weight: 600; margin-top: 4px; }
+  .mini-sub { font-size: 0.78rem; color: var(--ink-2); margin-top: 2px; }
 
-        /* ── Controls bar ── */
-        .controls {
-            background: var(--card);
-            border-radius: 12px;
-            padding: 10px 14px;
-            margin-bottom: 14px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.07);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
+  /* ── Filter row ── */
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 12px; }
+  .filters .spacer { flex: 1; }
+  .badge { font-size: 0.75rem; color: var(--muted); }
+  #custom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+  #custom[hidden] { display: none; }
+  #custom label { font-size: 0.8rem; color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+  #custom input {
+    padding: 4px 8px; border-radius: 7px; border: none; background: var(--surface); box-shadow: 0 0 0 1px var(--ring);
+  }
+  #custom-err { font-size: 0.78rem; color: var(--warn-ink); }
 
-        .ctrl-group { display: flex; align-items: center; gap: 8px; }
+  /* ── Charts ── */
+  #charts { display: grid; gap: 12px; transition: opacity 0.15s; }
+  #charts.busy { opacity: 0.5; }
+  .chart-card { padding: 14px 16px 8px; }
+  .chart-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 6px; }
+  .chart-head h3 { font-size: 0.85rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .chart-sum { font-size: 0.75rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .plot { position: relative; height: 200px; }
+  .plot canvas { cursor: crosshair; }
+  .chart-note { font-size: 0.72rem; color: var(--muted); padding: 2px 0 4px; }
+  .empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 0.85rem; color: var(--muted); }
+  .empty.show { display: flex; }
 
-        .ctrl-lbl { font-size: 0.75rem; color: var(--muted); font-weight: 500; }
+  /* ── Table view ── */
+  #table-view { margin-top: 12px; padding: 4px 0; max-height: 420px; overflow: auto; }
+  #table-view[hidden] { display: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 14px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 500; box-shadow: inset 0 -1px 0 var(--grid); }
+  tbody tr + tr td { box-shadow: inset 0 1px 0 var(--grid); }
 
-        /* Segmented control */
-        .seg {
-            display: flex;
-            background: var(--seg-bg);
-            border-radius: 8px;
-            padding: 3px;
-            gap: 2px;
-        }
-        .seg button {
-            padding: 4px 11px;
-            border-radius: 6px;
-            border: none;
-            background: transparent;
-            color: var(--muted);
-            font-size: 0.8rem;
-            font-weight: 500;
-            cursor: pointer;
-            transition: background 0.12s, color 0.12s, box-shadow 0.12s;
-            white-space: nowrap;
-        }
-        .seg button.on {
-            background: var(--card);
-            color: var(--text);
-            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-        }
-        .seg button:hover:not(.on) { color: var(--text); }
+  footer { margin-top: 24px; font-size: 0.75rem; color: var(--muted); }
+  footer a { color: var(--ink-2); }
 
-        .badge {
-            font-size: 0.72rem;
-            color: var(--muted);
-            background: var(--seg-bg);
-            border-radius: 6px;
-            padding: 3px 8px;
-            min-width: 60px;
-        }
-
-        /* ── Chart cards ── */
-        .chart-card {
-            background: var(--card);
-            border-radius: 12px;
-            padding: 14px 18px 10px;
-            margin-bottom: 14px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.07);
-        }
-    </style>
+  @media (max-width: 520px) {
+    .value .num { font-size: 2rem; }
+    .plot { height: 170px; }
+  }
+</style>
 </head>
 <body>
 <div class="wrap">
-    <header>
-        <h1>BME280 Environmental Monitor</h1>
-        <div id="status">Loading…</div>
-    </header>
-
-    <div id="stale" role="status"></div>
-
-    <div class="cards">
-        <div class="card t">
-            <div class="card-val" id="v-temp">—</div>
-            <div class="card-lbl">Temperature (<span id="u-lbl">°C</span>)</div>
-        </div>
-        <div class="card h">
-            <div class="card-val" id="v-hum">—</div>
-            <div class="card-lbl">Humidity (%)</div>
-        </div>
-        <div class="card p">
-            <div class="card-val" id="v-pres">—</div>
-            <div class="card-lbl">Pressure (hPa)</div>
-        </div>
+  <header class="top">
+    <div>
+      <h1>StiltPi Climate</h1>
+      <p id="status">Loading…</p>
     </div>
+    <button class="btn" id="settings-btn" aria-expanded="false" aria-controls="settings">Settings</button>
+  </header>
 
-    <div class="controls">
-        <div class="ctrl-group">
-            <span class="ctrl-lbl">Range</span>
-            <div class="seg" id="range-seg">
-                <button data-h="6">6h</button>
-                <button data-h="24" class="on">24h</button>
-                <button data-h="168">7d</button>
-                <button data-h="720">30d</button>
-            </div>
-            <span class="badge" id="badge"></span>
-        </div>
-        <div class="ctrl-group">
-            <span class="ctrl-lbl">Unit</span>
-            <div class="seg" id="unit-seg">
-                <button data-u="C" class="on">°C</button>
-                <button data-u="F">°F</button>
-            </div>
-        </div>
+  <section id="settings" class="card" hidden aria-label="Settings">
+    <div class="field"><span>Temperature</span>
+      <div class="seg" data-pref="temp"><button data-v="C">°C</button><button data-v="F">°F</button></div></div>
+    <div class="field"><span>Pressure</span>
+      <div class="seg" data-pref="pres"><button data-v="hPa">hPa</button><button data-v="inHg">inHg</button></div></div>
+    <div class="field"><span>Theme</span>
+      <div class="seg" data-pref="theme"><button data-v="auto">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+    <label class="field"><span>Sensor altitude (m)</span>
+      <input type="number" id="alt" inputmode="decimal" step="1" min="-500" max="9000" placeholder="e.g. 120">
+      <small>Used for sea-level pressure</small></label>
+  </section>
+
+  <div id="stale" role="status"></div>
+
+  <section class="tiles" aria-label="Current readings">
+    <article class="tile card" data-m="temperature" style="--c: var(--s-temp)">
+      <div class="tile-head"><span class="key"></span><h2>Temperature</h2></div>
+      <div class="value"><span class="num">—</span><span class="unit"></span></div>
+      <div class="delta"></div>
+      <svg class="spark" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path/><circle r="3.5" cx="-10" cy="-10"/></svg>
+      <div class="range"><span class="lo">—</span><div class="track"><div class="mark"></div></div><span class="hi">—</span></div>
+      <div class="range-cap">24-hour low · high</div>
+    </article>
+    <article class="tile card" data-m="humidity" style="--c: var(--s-hum)">
+      <div class="tile-head"><span class="key"></span><h2>Relative humidity</h2></div>
+      <div class="value"><span class="num">—</span><span class="unit"></span></div>
+      <div class="delta"></div>
+      <svg class="spark" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path/><circle r="3.5" cx="-10" cy="-10"/></svg>
+      <div class="range"><span class="lo">—</span><div class="track"><div class="mark"></div></div><span class="hi">—</span></div>
+      <div class="range-cap">24-hour low · high</div>
+    </article>
+    <article class="tile card" data-m="pressure" style="--c: var(--s-pres)">
+      <div class="tile-head"><span class="key"></span><h2>Pressure at sensor</h2></div>
+      <div class="value"><span class="num">—</span><span class="unit"></span></div>
+      <div class="delta"></div>
+      <svg class="spark" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"><path/><circle r="3.5" cx="-10" cy="-10"/></svg>
+      <div class="range"><span class="lo">—</span><div class="track"><div class="mark"></div></div><span class="hi">—</span></div>
+      <div class="range-cap">24-hour low · high</div>
+    </article>
+  </section>
+
+  <section class="derived" aria-label="Derived values">
+    <div class="mini card"><div class="mini-lbl">Dew point</div><div class="mini-val" id="d-dew">—</div><div class="mini-sub" id="d-dew-sub"></div></div>
+    <div class="mini card"><div class="mini-lbl">Absolute humidity</div><div class="mini-val" id="d-abs">—</div><div class="mini-sub">water vapour per m³ of air</div></div>
+    <div class="mini card"><div class="mini-lbl">Comfort</div><div class="mini-val" id="d-comfort">—</div><div class="mini-sub" id="d-comfort-sub"></div></div>
+    <div class="mini card"><div class="mini-lbl">Pressure trend · 3 h</div><div class="mini-val" id="d-trend">—</div><div class="mini-sub" id="d-trend-sub"></div></div>
+    <div class="mini card"><div class="mini-lbl">Sea-level pressure</div><div class="mini-val" id="d-slp">—</div><div class="mini-sub" id="d-slp-sub"></div></div>
+  </section>
+
+  <section class="filters" aria-label="Time range">
+    <div class="seg" id="range-seg" role="group" aria-label="Time range">
+      <button data-r="6h">6h</button><button data-r="24h">24h</button><button data-r="7d">7d</button>
+      <button data-r="30d">30d</button><button data-r="90d">90d</button><button data-r="1y">1y</button>
+      <button data-r="all">All</button><button data-r="custom">Custom…</button>
     </div>
+    <span class="badge" id="badge"></span>
+    <span class="spacer"></span>
+    <button class="btn" id="table-btn" aria-pressed="false" aria-controls="table-view">Table</button>
+    <a class="btn" id="csv" href="/api/export.csv?hours=24">Export CSV</a>
+    <div id="custom" hidden>
+      <label>From <input type="datetime-local" id="c-from"></label>
+      <label>To <input type="datetime-local" id="c-to"></label>
+      <button class="btn" id="c-apply">Apply</button>
+      <span id="custom-err" role="alert"></span>
+    </div>
+  </section>
 
-    <div class="chart-card"><canvas id="cT"></canvas></div>
-    <div class="chart-card"><canvas id="cH"></canvas></div>
-    <div class="chart-card"><canvas id="cP"></canvas></div>
+  <section id="charts" aria-label="History charts">
+    <div class="chart-card card" data-m="temperature" style="--c: var(--s-temp)">
+      <div class="chart-head"><h3><span class="key"></span><span class="ttl">Temperature</span></h3><span class="chart-sum"></span></div>
+      <div class="plot"><canvas tabindex="0" role="img"></canvas><div class="empty">No data in this range</div></div>
+    </div>
+    <div class="chart-card card" data-m="humidity" style="--c: var(--s-hum)">
+      <div class="chart-head"><h3><span class="key"></span><span class="ttl">Relative humidity</span></h3><span class="chart-sum"></span></div>
+      <div class="plot"><canvas tabindex="0" role="img"></canvas><div class="empty">No data in this range</div></div>
+    </div>
+    <div class="chart-card card" data-m="pressure" style="--c: var(--s-pres)">
+      <div class="chart-head"><h3><span class="key"></span><span class="ttl">Pressure at sensor</span></h3><span class="chart-sum"></span></div>
+      <div class="plot"><canvas tabindex="0" role="img"></canvas><div class="empty">No data in this range</div></div>
+      <div class="chart-note" id="band-note" hidden>Line shows the average per bucket; the shaded band spans the lowest to highest reading.</div>
+    </div>
+  </section>
+
+  <section id="table-view" class="card" hidden aria-label="Data table">
+    <table>
+      <thead><tr><th>Time</th><th id="th-t">Temperature</th><th>Humidity (%)</th><th id="th-p">Pressure</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <footer>BME280 on StiltPi · one reading every <span id="f-int">5</span> min · <a href="/api/health">service health</a></footer>
 </div>
 
 <script>
-    let unit = 'C', hours = 24, history = [];
-    let cT, cH, cP;
+'use strict';
 
-    // Safely parse a UTC timestamp string — handles both space and T separator,
-    // with or without fractional seconds.
-    const parseUTC = s => new Date(s.replace(' ', 'T').split('.')[0] + 'Z');
+// ── Preferences (per browser) ─────────────────────────────────────────────
+const DEFAULT_PREFS = { temp: 'C', pres: 'hPa', theme: 'auto', alt: null, range: '24h' };
+const prefs = (() => {
+  try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('bme280-prefs') || '{}') }; }
+  catch { return { ...DEFAULT_PREFS }; }
+})();
+function savePrefs() {
+  try { localStorage.setItem('bme280-prefs', JSON.stringify(prefs)); } catch { /* private mode etc. */ }
+}
 
-    const toF = c => Math.round((c * 9 / 5 + 32) * 10) / 10;
+// ── Units & formatting ────────────────────────────────────────────────────
+const METRICS = ['temperature', 'humidity', 'pressure'];
+const COLOR_VAR = { temperature: '--s-temp', humidity: '--s-hum', pressure: '--s-pres' };
+const HPA_TO_INHG = 0.0295299830714;
 
-    // Format an x-axis tick label based on the selected time range.
-    function fmtTick(ts) {
-        const d = parseUTC(ts);
-        if (hours <= 24)  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        if (hours <= 168) return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-        return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+const conv = (m, v) => v == null ? null
+  : m === 'temperature' ? (prefs.temp === 'F' ? v * 9 / 5 + 32 : v)
+  : m === 'pressure'    ? (prefs.pres === 'inHg' ? v * HPA_TO_INHG : v)
+  : v;
+const convDelta = (m, d) =>
+    m === 'temperature' ? (prefs.temp === 'F' ? d * 9 / 5 : d)
+  : m === 'pressure'    ? (prefs.pres === 'inHg' ? d * HPA_TO_INHG : d)
+  : d;
+const unit = m => m === 'temperature' ? `°${prefs.temp}` : m === 'humidity' ? '%' : prefs.pres;
+const decimals = m => m === 'pressure' ? (prefs.pres === 'inHg' ? 2 : 1) : 1;
+const fmt = (m, v) => v == null || Number.isNaN(v) ? '—' : conv(m, v).toFixed(decimals(m));
+const fmtU = (m, v) => `${fmt(m, v)} ${unit(m)}`;
+
+const parseUTC = s => new Date(s.replace(' ', 'T').split('.')[0] + 'Z');
+const tsOf = row => parseUTC(row.timestamp).getTime();
+
+function ago(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+
+// ── Theme ─────────────────────────────────────────────────────────────────
+const darkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  if (prefs.theme === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = prefs.theme;
+}
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function withAlpha(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
+// ── Derived quantities ────────────────────────────────────────────────────
+// Magnus formula (Alduchov & Eskridge coefficients), valid roughly −40…50 °C.
+function dewPoint(t, rh) {
+  const a = 17.625, b = 243.04;
+  const g = Math.log(Math.max(rh, 0.1) / 100) + a * t / (b + t);
+  return b * g / (a - g);
+}
+function absHumidity(t, rh) {   // g/m³
+  return 6.112 * Math.exp(17.67 * t / (t + 243.5)) * rh * 2.1674 / (273.15 + t);
+}
+function seaLevel(p, t, h) {    // hypsometric reduction, hPa
+  return p * Math.pow(1 - 0.0065 * h / (t + 0.0065 * h + 273.15), -5.257);
+}
+function dewPointLabel(td) {
+  if (td < 10) return 'Dry air';
+  if (td < 16) return 'Comfortable';
+  if (td < 18) return 'Slightly humid';
+  if (td < 21) return 'Muggy';
+  return 'Oppressive';
+}
+function comfort(rh) {
+  if (rh < 30) return ['Too dry', 'Below 30 % RH; static and dry skin likely'];
+  if (rh <= 60) return ['Comfortable', '30–60 % RH, the usual indoor target'];
+  if (rh <= 70) return ['Humid', 'Above 60 % RH; ventilate if indoors'];
+  return ['Very humid', 'Above 70 % RH; condensation and mold risk indoors'];
+}
+function pressureTrend(d3h) {   // hPa per 3 h
+  const a = Math.abs(d3h);
+  if (a < 1)   return ['Steady', 'No significant change'];
+  const dir = d3h > 0 ? 'Rising' : 'Falling';
+  if (a >= 3.5) return [`${dir} fast`, d3h > 0 ? 'Clearing, possibly windy' : 'Storm or strong wind possible'];
+  return [dir, d3h > 0 ? 'Settled weather more likely' : 'Weather may turn unsettled'];
+}
+
+// Value from `rows` closest to time t (±maxGap ms), or null.
+function valueAt(rows, t, m, maxGap = 20 * 60 * 1000) {
+  let best = null, bestD = Infinity;
+  for (const r of rows) {
+    const d = Math.abs(tsOf(r) - t);
+    if (d < bestD) { bestD = d; best = r; }
+  }
+  return best && bestD <= maxGap ? best[m] : null;
+}
+
+// ── State ─────────────────────────────────────────────────────────────────
+let current = null;   // latest reading (+ interval_seconds, first_timestamp)
+let day = [];         // raw last-24h rows (tiles)
+let hist = [];        // rows for the selected chart range
+let histRange = null; // {start, end} ms of the selected range
+const charts = {};
+
+// ── Range selection ───────────────────────────────────────────────────────
+const PRESET_HOURS = { '6h': 6, '24h': 24, '7d': 168, '30d': 720, '90d': 2160, '1y': 8760 };
+const CHART_POINTS = 400;
+let custom = { from: null, to: null };
+
+function rangeQuery() {
+  const r = prefs.range;
+  const now = Date.now();
+  if (r in PRESET_HOURS) {
+    const h = PRESET_HOURS[r];
+    return { qs: `hours=${h}`, start: now - h * 3600e3, end: now, hours: h };
+  }
+  let start, end;
+  if (r === 'all' && current && current.first_timestamp) {
+    start = parseUTC(current.first_timestamp).getTime(); end = now;
+  } else if (r === 'custom' && custom.from) {
+    start = custom.from; end = custom.to || now;
+  } else {
+    return { qs: 'hours=24', start: now - 864e5, end: now, hours: 24 };
+  }
+  const iso = t => new Date(t).toISOString().slice(0, 19) + 'Z';
+  const qs = `start=${encodeURIComponent(iso(start))}` + (r === 'custom' && custom.to ? `&end=${encodeURIComponent(iso(end))}` : '');
+  return { qs, start, end, hours: (end - start) / 3600e3 };
+}
+
+// ── Fetching ──────────────────────────────────────────────────────────────
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return r.json();
+}
+
+async function loadCurrent() {
+  const [c, d] = await Promise.all([getJSON('/api/current'), getJSON('/api/history?hours=24')]);
+  if (!c.error) current = c;
+  day = Array.isArray(d) ? d : [];
+}
+
+async function loadRange() {
+  const q = rangeQuery();
+  const mp = q.hours > 48 ? `&max_points=${CHART_POINTS}` : '';
+  const data = (q.qs === 'hours=24') ? day : await getJSON(`/api/history?${q.qs}${mp}`);
+  hist = Array.isArray(data) ? data : [];
+  histRange = { start: q.start, end: q.end };
+  document.getElementById('csv').href = `/api/export.csv?${q.qs}`;
+}
+
+// ── Header / status ───────────────────────────────────────────────────────
+function renderStatus() {
+  const st = document.getElementById('status');
+  const banner = document.getElementById('stale');
+  if (!current) { st.textContent = 'No readings yet'; return; }
+  const t = parseUTC(current.timestamp);
+  const age = Date.now() - t.getTime();
+  const next = t.getTime() + current.interval_seconds * 1000 - Date.now();
+  st.textContent = `Updated ${ago(age)}` + (next > 0 ? ` · next reading in ~${Math.max(1, Math.round(next / 60000))} min` : '');
+  st.title = t.toLocaleString();
+  document.getElementById('f-int').textContent = Math.round(current.interval_seconds / 60);
+
+  if (age > 2 * current.interval_seconds * 1000 + 60000) {
+    banner.textContent = `No new readings since ${t.toLocaleString()} (${ago(age)}). ` +
+      'The sensor or the logging service may have stopped. Check service health below.';
+    banner.classList.add('show');
+  } else {
+    banner.classList.remove('show');
+  }
+}
+
+// ── Tiles ─────────────────────────────────────────────────────────────────
+const STEADY = { temperature: 0.1, humidity: 0.5, pressure: 0.2 };
+
+function sparkPath(rows, m, w = 200, h = 40) {
+  if (rows.length < 2) return { d: '', end: null };
+  const t0 = Date.now() - 864e5, t1 = Date.now();
+  const vals = rows.map(r => r[m]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+  const pad = 3;
+  const X = t => (t - t0) / (t1 - t0) * w;
+  const Y = v => pad + (1 - (v - lo) / (hi - lo)) * (h - 2 * pad);
+  let d = '', prevT = null, x = 0, y = 0;
+  for (const r of rows) {
+    const t = tsOf(r);
+    x = X(t); y = Y(r[m]);
+    d += (prevT === null || t - prevT > 20 * 60e3 ? 'M' : 'L') + x.toFixed(1) + ' ' + y.toFixed(1);
+    prevT = t;
+  }
+  return { d, end: [x, y] };
+}
+
+function renderTiles() {
+  for (const m of METRICS) {
+    const tile = document.querySelector(`.tile[data-m="${m}"]`);
+    const v = current ? current[m] : null;
+    tile.querySelector('.num').textContent = fmt(m, v);
+    tile.querySelector('.unit').textContent = unit(m);
+
+    // Change over the last hour.
+    const deltaEl = tile.querySelector('.delta');
+    const then = current ? valueAt(day, tsOf(current) - 3600e3, m) : null;
+    if (v != null && then != null) {
+      const d = v - then;
+      const dd = Math.abs(convDelta(m, d)).toFixed(decimals(m));
+      deltaEl.textContent = Math.abs(d) < STEADY[m]
+        ? '→ Steady over the last hour'
+        : `${d > 0 ? '▲' : '▼'} ${dd} ${unit(m)} in the last hour`;
+    } else {
+      deltaEl.textContent = '';
     }
 
-    // Returns the max_points cap for a given hour range, or null for no downsampling.
-    function maxPts(h) {
-        if (h <= 24)  return null;
-        if (h <= 168) return 200;
-        return 300;
-    }
+    // Sparkline (24 h).
+    const sp = sparkPath(day, m);
+    const svg = tile.querySelector('.spark');
+    svg.querySelector('path').setAttribute('d', sp.d);
+    const dot = svg.querySelector('circle');
+    if (sp.end) { dot.setAttribute('cx', sp.end[0]); dot.setAttribute('cy', sp.end[1]); }
 
-    function makeChart(id, label, color) {
-        const rgba = color.replace('rgb', 'rgba').replace(')', ', 0.08)');
-        return new Chart(document.getElementById(id), {
-            type: 'line',
-            data: {
-                labels: [],
-                datasets: [{
-                    label,
-                    data: [],
-                    borderColor: color,
-                    backgroundColor: rgba,
-                    borderWidth: 1.5,
-                    tension: 0.3,
-                    pointRadius: 0,
-                    pointHoverRadius: 4,
-                    fill: true,
-                }]
+    // 24 h low / high with the current value marked.
+    const vals = day.map(r => r[m]);
+    const lo = vals.length ? Math.min(...vals) : null, hi = vals.length ? Math.max(...vals) : null;
+    tile.querySelector('.lo').textContent = fmt(m, lo);
+    tile.querySelector('.hi').textContent = fmt(m, hi);
+    const pos = (lo != null && hi > lo && v != null) ? (v - lo) / (hi - lo) : 0.5;
+    tile.querySelector('.mark').style.left = `${Math.min(1, Math.max(0, pos)) * 100}%`;
+    tile.setAttribute('aria-label',
+      `${tile.querySelector('h2').textContent}: ${fmtU(m, v)}. ${deltaEl.textContent}. ` +
+      `24-hour range ${fmt(m, lo)} to ${fmt(m, hi)} ${unit(m)}.`);
+  }
+}
+
+function renderDerived() {
+  const set = (id, txt) => { document.getElementById(id).textContent = txt; };
+  if (!current) return;
+  const { temperature: t, humidity: rh, pressure: p } = current;
+
+  const td = dewPoint(t, rh);
+  set('d-dew', fmtU('temperature', td));
+  set('d-dew-sub', dewPointLabel(td));
+  set('d-abs', `${absHumidity(t, rh).toFixed(1)} g/m³`);
+  const [cl, cs] = comfort(rh);
+  set('d-comfort', cl); set('d-comfort-sub', cs);
+
+  const p3 = valueAt(day, tsOf(current) - 3 * 3600e3, 'pressure');
+  if (p3 != null) {
+    const d = p - p3;
+    const [label, hint] = pressureTrend(d);
+    const sign = d > 0 ? '+' : d < 0 ? '−' : '±';
+    set('d-trend', `${d > 0.5 ? '▲' : d < -0.5 ? '▼' : '→'} ${label}`);
+    set('d-trend-sub', `${sign}${Math.abs(convDelta('pressure', d)).toFixed(decimals('pressure'))} ${unit('pressure')} · ${hint}`);
+  } else {
+    set('d-trend', '—'); set('d-trend-sub', 'Needs 3 hours of readings');
+  }
+
+  if (prefs.alt != null && prefs.alt !== '') {
+    set('d-slp', fmtU('pressure', seaLevel(p, t, +prefs.alt)));
+    set('d-slp-sub', `Adjusted from ${(+prefs.alt).toFixed(0)} m`);
+  } else {
+    set('d-slp', '—'); set('d-slp-sub', 'Set the sensor altitude in Settings');
+  }
+}
+
+// ── Charts ────────────────────────────────────────────────────────────────
+const STEPS = [  // [ms, kind]
+  [15 * 60e3, 'h'], [30 * 60e3, 'h'], [3600e3, 'h'], [2 * 3600e3, 'h'], [3 * 3600e3, 'h'],
+  [6 * 3600e3, 'h'], [12 * 3600e3, 'h'], [864e5, 'd'], [2 * 864e5, 'd'], [7 * 864e5, 'd'],
+  [14 * 864e5, 'd'], [1, 'mo'], [3, 'mo'], [6, 'mo'], [12, 'mo'],
+];
+const approxMs = ([v, k]) => k === 'mo' ? v * 30.4 * 864e5 : v;
+
+function timeTicks(min, max, target) {
+  const step = STEPS.find(s => (max - min) / approxMs(s) <= target) || STEPS[STEPS.length - 1];
+  const [v, kind] = step;
+  const ticks = [];
+  if (kind === 'h') {
+    const off = new Date(min).getTimezoneOffset() * 60e3;   // align to local clock
+    let t = Math.ceil((min - off) / v) * v + off;
+    for (; t <= max; t += v) ticks.push(t);
+  } else if (kind === 'd') {
+    const d = new Date(min); d.setHours(0, 0, 0, 0);
+    if (d.getTime() < min) d.setDate(d.getDate() + 1);
+    for (; d.getTime() <= max; d.setDate(d.getDate() + v / 864e5)) ticks.push(d.getTime());
+  } else {
+    const d = new Date(min); d.setHours(0, 0, 0, 0); d.setDate(1);
+    if (d.getTime() < min) d.setMonth(d.getMonth() + 1);
+    while (d.getMonth() % v) d.setMonth(d.getMonth() + 1);
+    for (; d.getTime() <= max; d.setMonth(d.getMonth() + v)) ticks.push(d.getTime());
+  }
+  return { ticks, kind, step: approxMs(step) };
+}
+
+function tickLabel(t, kind, step) {
+  const d = new Date(t);
+  if (kind === 'h') {
+    if (d.getHours() === 0 && d.getMinutes() === 0)
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  if (kind === 'd') return step >= 7 * 864e5
+    ? d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    : `${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}`;
+  return d.toLocaleDateString([], d.getMonth() === 0 || step >= 12 * 30 * 864e5 ? { month: 'short', year: 'numeric' } : { month: 'short' });
+}
+
+function tooltipTime(t) {
+  return new Date(t).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// Insert nulls where readings are missing so lines break instead of bridging gaps.
+function withGaps(points, expected) {
+  const out = [];
+  for (let i = 0; i < points.length; i++) {
+    if (i && points[i].x - points[i - 1].x > expected * 3)
+      out.push({ x: (points[i].x + points[i - 1].x) / 2, y: null });
+    out.push(points[i]);
+  }
+  return out;
+}
+
+// Shared crosshair: every chart highlights the same timestamp.
+let hoverX = null;
+const crosshairPlugin = {
+  id: 'crosshair',
+  afterDatasetsDraw(chart) {
+    if (hoverX == null || !chart.$line) return;
+    const x = chart.scales.x.getPixelForValue(hoverX);
+    const { top, bottom, left, right } = chart.chartArea;
+    if (x < left || x > right) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.strokeStyle = css('--axis');
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, top); ctx.lineTo(Math.round(x) + 0.5, bottom); ctx.stroke();
+    ctx.restore();
+  },
+};
+
+function nearestIndex(xs, x) {
+  let lo = 0, hi = xs.length - 1;
+  if (hi < 0) return -1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; (xs[mid] < x ? lo = mid : hi = mid); }
+  return Math.abs(xs[lo] - x) <= Math.abs(xs[hi] - x) ? lo : hi;
+}
+
+function setHover(x) {
+  hoverX = x;
+  for (const m of METRICS) {
+    const ch = charts[m];
+    if (!ch || !ch.$line) continue;
+    const li = ch.$lineIndex;
+    const pts = ch.data.datasets[li].data;
+    if (x == null) {
+      ch.tooltip.setActiveElements([], { x: 0, y: 0 });
+    } else {
+      const i = ch.$xsIndex[nearestIndex(ch.$xs, x)];
+      if (i == null || pts[i].y == null) { ch.tooltip.setActiveElements([], { x: 0, y: 0 }); }
+      else {
+        const px = ch.scales.x.getPixelForValue(pts[i].x), py = ch.scales.y.getPixelForValue(pts[i].y);
+        ch.tooltip.setActiveElements([{ datasetIndex: li, index: i }], { x: px, y: py });
+        ch.setActiveElements([{ datasetIndex: li, index: i }]);
+      }
+    }
+    if (x == null) ch.setActiveElements([]);
+    ch.update('none');
+  }
+}
+
+function attachHover(canvas, m) {
+  canvas.addEventListener('pointermove', e => {
+    const ch = charts[m];
+    if (!ch || !ch.$xs.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = ch.scales.x.getValueForPixel(e.clientX - rect.left);
+    setHover(ch.$xs[nearestIndex(ch.$xs, x)]);
+  });
+  canvas.addEventListener('pointerleave', () => setHover(null));
+  canvas.addEventListener('blur', () => setHover(null));
+  canvas.addEventListener('keydown', e => {
+    const ch = charts[m];
+    if (!ch || !ch.$xs.length || !['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Escape'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === 'Escape') return setHover(null);
+    const xs = ch.$xs;
+    let i = hoverX == null ? xs.length - 1 : nearestIndex(xs, hoverX);
+    if (e.key === 'ArrowLeft') i = Math.max(0, i - 1);
+    if (e.key === 'ArrowRight') i = Math.min(xs.length - 1, i + 1);
+    if (e.key === 'Home') i = 0;
+    if (e.key === 'End') i = xs.length - 1;
+    setHover(xs[i]);
+  });
+}
+
+function buildChart(m) {
+  const card = document.querySelector(`.chart-card[data-m="${m}"]`);
+  const canvas = card.querySelector('canvas');
+  const color = css(COLOR_VAR[m]);
+  const ink2 = css('--ink-2'), muted = css('--muted'), grid = css('--grid'), axis = css('--axis');
+  const surface = css('--surface'), ring = css('--ring'), ink = css('--ink');
+
+  if (charts[m]) charts[m].destroy();
+  const ch = new Chart(canvas, {
+    type: 'line',
+    data: { datasets: [] },
+    options: {
+      animation: false,
+      maintainAspectRatio: false,
+      parsing: false,
+      normalized: true,
+      events: [],                     // hover is driven by the shared crosshair
+      layout: { padding: { top: 4, right: 4 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          enabled: true,
+          backgroundColor: surface,
+          borderColor: ring,
+          borderWidth: 1,
+          titleColor: ink2,
+          titleFont: { weight: '500', size: 11 },
+          bodyColor: ink,
+          bodyFont: { weight: '600', size: 13 },
+          footerColor: ink2,
+          footerFont: { weight: '400', size: 11 },
+          padding: 10,
+          caretSize: 0,
+          displayColors: true,
+          boxWidth: 12,
+          boxHeight: 2,
+          callbacks: {
+            title: items => items.length ? tooltipTime(items[0].raw.x) : '',
+            label: item => ` ${item.raw.y.toFixed(decimals(m))} ${unit(m)}`,   // y is already in display units
+            labelColor: () => ({ borderColor: color, backgroundColor: color, borderWidth: 2 }),
+            footer: items => {
+              const r = items.length && items[0].raw.row;
+              return r && r[`${m}_min`] != null
+                ? `Range ${fmt(m, r[`${m}_min`])}–${fmt(m, r[`${m}_max`])} ${unit(m)}` : '';
             },
-            options: {
-                animation: false,
-                aspectRatio: 3.5,
-                plugins: {
-                    title: {
-                        display: true,
-                        text: label,
-                        font: { size: 13, weight: '600' },
-                        padding: { bottom: 10 }
-                    },
-                    legend: { display: false },
-                    tooltip: {
-                        mode: 'index',
-                        intersect: false,
-                        callbacks: {
-                            title: items => {
-                                const row = history[items[0].dataIndex];
-                                return row ? parseUTC(row.timestamp).toLocaleString() : '';
-                            }
-                        }
-                    }
-                },
-                scales: {
-                    x: {
-                        grid: { display: false },
-                        ticks: { maxTicksLimit: 8, maxRotation: 0, font: { size: 11 } }
-                    },
-                    y: {
-                        grid: { color: 'rgba(0,0,0,0.05)' },
-                        ticks: { font: { size: 11 } }
-                    }
-                },
-                interaction: { mode: 'nearest', axis: 'x', intersect: false }
-            }
-        });
+          },
+        },
+      },
+      scales: {
+        x: {
+          type: 'linear',
+          grid: { display: false },
+          border: { color: axis },
+          ticks: { color: muted, font: { size: 11 }, maxRotation: 0, autoSkip: false,
+                   callback(v) { const t = this.chart.$tick; return t ? tickLabel(v, t.kind, t.step) : ''; } },
+          afterBuildTicks: ax => {
+            const t = timeTicks(ax.min, ax.max, Math.max(3, Math.floor(ax.chart.width / 110)));
+            ax.chart.$tick = t;
+            ax.ticks = t.ticks.map(value => ({ value }));
+          },
+        },
+        y: {
+          grace: '8%',
+          grid: { color: grid },
+          border: { display: false },
+          ticks: { color: muted, font: { size: 11 }, maxTicksLimit: 5,
+                   callback: v => Number(v).toLocaleString([], { useGrouping: false, maximumFractionDigits: 2 }) },
+          // Same axis width on every chart so their time axes line up for the shared crosshair.
+          afterFit: ax => { ax.width = 46; },
+        },
+      },
+    },
+    plugins: [crosshairPlugin],
+  });
+  charts[m] = ch;
+  return ch;
+}
+
+function renderCharts() {
+  const banded = hist.some(r => r.temperature_min != null);
+  const expected = hist.length > 1
+    ? (tsOf(hist[hist.length - 1]) - tsOf(hist[0])) / (hist.length - 1)
+    : 300e3;
+  document.getElementById('band-note').hidden = !banded;
+  const q = rangeQuery();
+  document.getElementById('badge').textContent = hist.length
+    ? `${hist.length} ${banded ? 'averaged points' : 'readings'}` : '';
+
+  for (const m of METRICS) {
+    const ch = charts[m] || buildChart(m);
+    const color = css(COLOR_VAR[m]);
+    const card = document.querySelector(`.chart-card[data-m="${m}"]`);
+    const rows = hist;
+    const pts = withGaps(rows.map(r => ({ x: tsOf(r), y: conv(m, r[m]), row: r })), Math.max(expected, 300e3));
+    const ds = [];
+    if (banded) {
+      const lo = withGaps(rows.map(r => ({ x: tsOf(r), y: conv(m, r[`${m}_min`]) })), Math.max(expected, 300e3));
+      const hi = withGaps(rows.map(r => ({ x: tsOf(r), y: conv(m, r[`${m}_max`]) })), Math.max(expected, 300e3));
+      ds.push({ data: lo, borderWidth: 0, pointRadius: 0, fill: false, spanGaps: false });
+      ds.push({ data: hi, borderWidth: 0, pointRadius: 0, fill: '-1', spanGaps: false,
+                backgroundColor: withAlpha(color, 0.16) });
     }
-
-    function initCharts() {
-        cT = makeChart('cT', `Temperature (°${unit})`, 'rgb(239, 68, 68)');
-        cH = makeChart('cH', 'Humidity (%)',           'rgb(59, 130, 246)');
-        cP = makeChart('cP', 'Pressure (hPa)',         'rgb(16, 185, 129)');
-        // Humidity is always 0–100 %
-        cH.options.scales.y.min = 0;
-        cH.options.scales.y.max = 100;
-    }
-
-    function renderCharts() {
-        if (!cT) initCharts();
-        if (history.length === 0) return;
-
-        const labels  = history.map(d => fmtTick(d.timestamp));
-        const temps   = history.map(d => unit === 'F' ? toF(d.temperature) : d.temperature);
-        const humids  = history.map(d => d.humidity);
-        const presses = history.map(d => d.pressure);
-
-        // Temperature
-        cT.data.labels = labels;
-        cT.data.datasets[0].data = temps;
-        cT.data.datasets[0].label = `Temperature (°${unit})`;
-        cT.options.plugins.title.text  = `Temperature (°${unit})`;
-        cT.update();
-
-        // Humidity
-        cH.data.labels = labels;
-        cH.data.datasets[0].data = humids;
-        cH.update();
-
-        // Pressure — dynamic y-axis so small variations are visible
-        const lo = Math.min(...presses), hi = Math.max(...presses);
-        const pad = Math.max((hi - lo) * 0.15, 2);
-        cP.data.labels = labels;
-        cP.data.datasets[0].data = presses;
-        cP.options.scales.y.min = Math.floor(lo - pad);
-        cP.options.scales.y.max = Math.ceil(hi + pad);
-        cP.update();
-
-        const mp = maxPts(hours);
-        document.getElementById('badge').textContent =
-            mp ? `${history.length} pts · averaged` : `${history.length} pts`;
-    }
-
-    async function fetchHistory() {
-        const mp = maxPts(hours);
-        const qs = mp ? `hours=${hours}&max_points=${mp}` : `hours=${hours}`;
-        const data = await fetch(`/api/history?${qs}`).then(r => r.json());
-        history = Array.isArray(data) ? data : [];
-        // API returns chronological (ASC) order — no reversal needed.
-    }
-
-    let current = null;
-
-    async function updateCurrent() {
-        const c = await fetch('/api/current').then(r => r.json());
-        if (c.error) return;
-        current = c;
-        renderCurrent();
-    }
-
-    function renderCurrent() {
-        if (!current) return;
-        const c = current;
-        document.getElementById('v-temp').textContent = unit === 'F' ? toF(c.temperature) : c.temperature;
-        document.getElementById('v-hum').textContent  = c.humidity;
-        document.getElementById('v-pres').textContent = c.pressure;
-        document.getElementById('u-lbl').textContent  = unit === 'F' ? '°F' : '°C';
-        document.getElementById('status').textContent =
-            `Last reading: ${parseUTC(c.timestamp).toLocaleString()}`;
-
-        // Warn when readings stop arriving (more than two intervals overdue).
-        const ageS = (Date.now() - parseUTC(c.timestamp)) / 1000;
-        const banner = document.getElementById('stale');
-        if (ageS > 2 * c.interval_seconds + 60) {
-            banner.textContent = `No new readings since ${parseUTC(c.timestamp).toLocaleString()}. ` +
-                'The sensor or logging service may have stopped.';
-            banner.classList.add('show');
-        } else {
-            banner.classList.remove('show');
-        }
-    }
-
-    // ── Refresh scheduling ──
-    // Fetch right after the next reading is due instead of on a fixed timer,
-    // and skip refreshes entirely while the tab is hidden. Requests between
-    // readings are answered with a cheap 304 by the server.
-    let refreshTimer = null;
-
-    function scheduleRefresh() {
-        clearTimeout(refreshTimer);
-        if (document.hidden) return;
-        let delay = 60 * 1000;                       // fallback / stale polling
-        if (current) {
-            const due = parseUTC(current.timestamp).getTime()
-                      + current.interval_seconds * 1000 + 15 * 1000;
-            delay = Math.max(due - Date.now(), 60 * 1000);
-        }
-        refreshTimer = setTimeout(fullUpdate, delay);
-    }
-
-    async function fullUpdate() {
-        try {
-            await Promise.all([updateCurrent(), fetchHistory()]);
-            renderCharts();
-        } catch (e) {
-            document.getElementById('status').textContent = 'Could not reach the server; retrying…';
-        }
-        scheduleRefresh();
-    }
-
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) { clearTimeout(refreshTimer); return; }
-        // Back in view: refresh now if a reading has arrived since, else reschedule.
-        const due = current ? parseUTC(current.timestamp).getTime() + current.interval_seconds * 1000 : 0;
-        if (Date.now() >= due) fullUpdate(); else scheduleRefresh();
+    ds.push({
+      data: pts, borderColor: color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4,
+      pointHoverBackgroundColor: color, pointHoverBorderColor: css('--surface'), pointHoverBorderWidth: 2,
+      tension: 0, fill: false, spanGaps: false,
     });
+    ch.data.datasets = ds;
+    ch.$lineIndex = ds.length - 1;
+    ch.$line = true;
+    // Index of real (non-gap) points, for nearest-point lookup.
+    ch.$xs = []; ch.$xsIndex = [];
+    pts.forEach((p, i) => { if (p.y != null) { ch.$xs.push(p.x); ch.$xsIndex.push(i); } });
+    ch.options.scales.x.min = histRange.start;
+    ch.options.scales.x.max = histRange.end;
+    ch.update('none');
 
-    // Range selector
-    document.getElementById('range-seg').addEventListener('click', e => {
-        const btn = e.target.closest('button[data-h]');
-        if (!btn) return;
-        document.querySelectorAll('#range-seg button').forEach(b => b.classList.remove('on'));
-        btn.classList.add('on');
-        hours = +btn.dataset.h;
-        fetchHistory().then(renderCharts);
-    });
+    card.querySelector('.empty').classList.toggle('show', rows.length === 0);
+    const vals = rows.map(r => r[m]);
+    const sum = card.querySelector('.chart-sum');
+    if (vals.length) {
+      const lo = banded ? Math.min(...rows.map(r => r[`${m}_min`])) : Math.min(...vals);
+      const hi = banded ? Math.max(...rows.map(r => r[`${m}_max`])) : Math.max(...vals);
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      sum.textContent = `low ${fmt(m, lo)} · avg ${fmt(m, avg)} · high ${fmt(m, hi)} ${unit(m)}`;
+    } else {
+      sum.textContent = '';
+    }
+    card.querySelector('.ttl').textContent =
+      (m === 'temperature' ? 'Temperature' : m === 'humidity' ? 'Relative humidity' : 'Pressure at sensor') + ` (${unit(m)})`;
+    card.querySelector('canvas').setAttribute('aria-label',
+      `${card.querySelector('.ttl').textContent} chart. ${sum.textContent}. Use arrow keys to step through readings; the table view lists every value.`);
+  }
+  renderTable();
+}
 
-    // Unit selector
-    document.getElementById('unit-seg').addEventListener('click', e => {
-        const btn = e.target.closest('button[data-u]');
-        if (!btn) return;
-        document.querySelectorAll('#unit-seg button').forEach(b => b.classList.remove('on'));
-        btn.classList.add('on');
-        unit = btn.dataset.u;
-        renderCurrent();
-        renderCharts();
-    });
+// ── Table view ────────────────────────────────────────────────────────────
+function renderTable() {
+  const view = document.getElementById('table-view');
+  if (view.hidden) return;
+  document.getElementById('th-t').textContent = `Temperature (${unit('temperature')})`;
+  document.getElementById('th-p').textContent = `Pressure (${unit('pressure')})`;
+  const tbody = view.querySelector('tbody');
+  const frag = document.createDocumentFragment();
+  for (let i = hist.length - 1; i >= 0; i--) {
+    const r = hist[i];
+    const tr = document.createElement('tr');
+    for (const txt of [tooltipTime(tsOf(r)), fmt('temperature', r.temperature), fmt('humidity', r.humidity), fmt('pressure', r.pressure)]) {
+      const td = document.createElement('td'); td.textContent = txt; tr.appendChild(td);
+    }
+    frag.appendChild(tr);
+  }
+  tbody.replaceChildren(frag);
+}
 
-    fullUpdate();
+// ── Render all ────────────────────────────────────────────────────────────
+function renderAll() {
+  renderStatus(); renderTiles(); renderDerived(); renderCharts();
+}
+
+// ── Refresh scheduling ────────────────────────────────────────────────────
+// Fetch just after the next reading is due rather than on a fixed timer, and
+// not at all while the tab is hidden. Between readings the server answers
+// with a cheap 304.
+let refreshTimer = null;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (document.hidden) return;
+  let delay = 60e3;
+  if (current) {
+    const due = tsOf(current) + current.interval_seconds * 1000 + 15e3;
+    delay = Math.max(due - Date.now(), 60e3);
+  }
+  refreshTimer = setTimeout(refresh, delay);
+}
+
+async function refresh() {
+  try {
+    await loadCurrent();
+    await loadRange();
+    renderAll();
+  } catch (e) {
+    console.error(e);
+    document.getElementById('status').textContent = 'Could not reach StiltPi; retrying…';
+  }
+  scheduleRefresh();
+}
+
+async function changeRange() {
+  const box = document.getElementById('charts');
+  box.classList.add('busy');
+  try { await loadRange(); renderCharts(); }
+  catch (e) { console.error(e); }
+  finally { box.classList.remove('busy'); }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearTimeout(refreshTimer); return; }
+  const due = current ? tsOf(current) + current.interval_seconds * 1000 : 0;
+  if (Date.now() >= due) refresh(); else { renderStatus(); scheduleRefresh(); }
+});
+setInterval(() => { if (!document.hidden) renderStatus(); }, 30e3);
+
+// ── Controls ──────────────────────────────────────────────────────────────
+function markSeg(seg, value, attr) {
+  seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset[attr] === value)));
+}
+
+const rangeSeg = document.getElementById('range-seg');
+const customBox = document.getElementById('custom');
+const toLocalInput = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60e3); return d.toISOString().slice(0, 16); };
+
+rangeSeg.addEventListener('click', e => {
+  const b = e.target.closest('button[data-r]');
+  if (!b) return;
+  if (b.dataset.r === 'custom') {
+    customBox.hidden = false;
+    const from = document.getElementById('c-from'), to = document.getElementById('c-to');
+    if (!from.value) from.value = toLocalInput(Date.now() - 3 * 864e5);
+    if (!to.value) to.value = toLocalInput(Date.now());
+    from.focus();
+    markSeg(rangeSeg, 'custom', 'r');
+    return;
+  }
+  customBox.hidden = true;
+  prefs.range = b.dataset.r; savePrefs();
+  markSeg(rangeSeg, prefs.range, 'r');
+  setHover(null);
+  changeRange();
+});
+
+document.getElementById('c-apply').addEventListener('click', () => {
+  const err = document.getElementById('custom-err');
+  const from = new Date(document.getElementById('c-from').value).getTime();
+  const toV = document.getElementById('c-to').value;
+  const to = toV ? new Date(toV).getTime() : Date.now();
+  if (Number.isNaN(from)) { err.textContent = 'Pick a start time.'; return; }
+  if (to <= from) { err.textContent = 'End must be after start.'; return; }
+  err.textContent = '';
+  custom = { from, to };
+  prefs.range = 'custom';              // not persisted: a custom range is a one-off
+  markSeg(rangeSeg, 'custom', 'r');
+  setHover(null);
+  changeRange();
+});
+
+document.querySelectorAll('#settings .seg').forEach(seg => {
+  const key = seg.dataset.pref;
+  markSeg(seg, prefs[key], 'v');
+  seg.addEventListener('click', e => {
+    const b = e.target.closest('button[data-v]');
+    if (!b) return;
+    prefs[key] = b.dataset.v; savePrefs();
+    markSeg(seg, prefs[key], 'v');
+    if (key === 'theme') { applyTheme(); METRICS.forEach(buildChart); }
+    renderAll();
+  });
+});
+
+const altInput = document.getElementById('alt');
+altInput.value = prefs.alt ?? '';
+altInput.addEventListener('input', () => {
+  const v = altInput.value.trim();
+  prefs.alt = v === '' || Number.isNaN(+v) ? null : +v;
+  savePrefs(); renderDerived();
+});
+
+const settingsBtn = document.getElementById('settings-btn');
+settingsBtn.addEventListener('click', () => {
+  const panel = document.getElementById('settings');
+  panel.hidden = !panel.hidden;
+  settingsBtn.setAttribute('aria-expanded', String(!panel.hidden));
+});
+
+const tableBtn = document.getElementById('table-btn');
+tableBtn.addEventListener('click', () => {
+  const view = document.getElementById('table-view');
+  view.hidden = !view.hidden;
+  tableBtn.setAttribute('aria-pressed', String(!view.hidden));
+  renderTable();
+});
+
+darkMQ.addEventListener('change', () => { if (prefs.theme === 'auto') { METRICS.forEach(buildChart); renderCharts(); } });
+
+// ── Start ─────────────────────────────────────────────────────────────────
+Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+applyTheme();
+if (prefs.range === 'custom') prefs.range = '24h';
+markSeg(rangeSeg, prefs.range, 'r');
+METRICS.forEach(m => attachHover(document.querySelector(`.chart-card[data-m="${m}"] canvas`), m));
+refresh();
 </script>
 </body>
 </html>

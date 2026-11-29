@@ -7,14 +7,14 @@ import socket
 import sys
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "src"))
 sys.path.append(str(Path(__file__).parent.parent))
 
-from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from database import SensorDB
 from config import (
@@ -218,7 +218,31 @@ def _current_payload():
     if reading is None:
         return {"error": "No readings yet", "interval_seconds": INTERVAL_S}
     reading["interval_seconds"] = INTERVAL_S
+    reading["first_timestamp"] = _db.get_first_timestamp()
     return reading
+
+
+def _parse_utc(value: str, name: str) -> datetime:
+    """Parse an ISO 8601 timestamp; naive values are taken as UTC."""
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(422, f"{name}: expected an ISO 8601 timestamp")
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _resolve_range(hours: int | None, start: str | None, end: str | None):
+    """Return (start, end) as aware UTC datetimes from either `hours` or `start`/`end`."""
+    now = datetime.now(timezone.utc)
+    if start is None:
+        return now - timedelta(hours=hours or 24), now
+    s = _parse_utc(start, "start")
+    e = _parse_utc(end, "end") if end else now
+    if e <= s:
+        raise HTTPException(422, "end must be after start")
+    if (e - s) > timedelta(hours=MAX_HISTORY_HOURS):
+        raise HTTPException(422, f"range is longer than {MAX_HISTORY_HOURS} hours")
+    return s, e
 
 
 @app.get("/api/current")
@@ -229,12 +253,38 @@ async def get_current_reading(request: Request):
 @app.get("/api/history")
 async def get_history(
     request: Request,
-    hours: int = Query(24, ge=1, le=MAX_HISTORY_HOURS),
+    hours: int | None = Query(None, ge=1, le=MAX_HISTORY_HOURS),
+    start: str | None = Query(None, description="ISO 8601; overrides hours"),
+    end: str | None = Query(None, description="ISO 8601; defaults to now"),
     max_points: int | None = Query(None, ge=10, le=2000),
 ):
+    _resolve_range(hours, start, end)  # validate before touching the cache
+    # Relative ranges ("last N hours") are resolved against 'now' at compute time;
+    # the data version in the cache key moves them forward with each reading.
     return await _cached_json(
-        request, ("history", hours, max_points),
-        lambda: _db.get_recent_readings(hours, max_points),
+        request, ("history", hours, start, end, max_points),
+        lambda: _db.get_history(*_resolve_range(hours, start, end), max_points),
+    )
+
+
+@app.get("/api/export.csv")
+async def export_csv(
+    hours: int | None = Query(None, ge=1, le=MAX_HISTORY_HOURS),
+    start: str | None = None,
+    end: str | None = None,
+):
+    """Raw readings for a range as CSV (timestamps in UTC), streamed in chunks."""
+    s, e = _resolve_range(hours, start, end)
+
+    def rows():
+        yield "timestamp_utc,temperature_c,humidity_pct,pressure_hpa\n"
+        for chunk in _db.iter_raw(s, e):
+            yield "".join(f"{t},{tc},{h},{p}\n" for t, tc, h, p in chunk)
+
+    fname = f"bme280_{s:%Y%m%d}-{e:%Y%m%d}.csv"
+    return StreamingResponse(
+        rows(), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 

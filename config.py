@@ -23,7 +23,9 @@ WEB_PORT = 8000
 # History queries: ranges up to RAW_HISTORY_MAX_HOURS return raw readings,
 # longer ones are served from the hourly rollup table.
 RAW_HISTORY_MAX_HOURS = 48
-MAX_HISTORY_HOURS = 2160  # 90 days
+MAX_HISTORY_HOURS = 5 * 365 * 24  # matches raw-data retention
+# Long ranges are averaged into buckets so a response never exceeds this many rows.
+DEFAULT_MAX_POINTS = 1000
 
 # Logging
 LOG_DIR = BASE_DIR / "logs"

@@ -8,7 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.append(str(Path(__file__).parent.parent))
-from config import DATABASE_PATH, LEGACY_LOCAL_TZ, RAW_HISTORY_MAX_HOURS
+from config import DATABASE_PATH, DEFAULT_MAX_POINTS, LEGACY_LOCAL_TZ, RAW_HISTORY_MAX_HOURS
 
 log = logging.getLogger("bme280.db")
 
@@ -159,25 +159,35 @@ class SensorDB:
             ).fetchone()
             return dict(row) if row else None
 
-    def get_recent_readings(self, hours=24, max_points=None):
-        """Chronological readings for the last `hours`.
-
-        Short ranges return raw rows. Longer ranges are built from the hourly
-        rollups, grouped into buckets of whole hours so that the result has at
-        most `max_points` rows; those rows also carry *_min / *_max fields.
-        """
-        since = f"-{hours} hours"
+    def get_first_timestamp(self):
         with self.get_connection() as conn:
-            if hours <= RAW_HISTORY_MAX_HOURS:
+            return conn.execute("SELECT MIN(timestamp) FROM readings").fetchone()[0]
+
+    def get_recent_readings(self, hours=24, max_points=None):
+        """Chronological readings for the last `hours` (see get_history)."""
+        end = datetime.now(timezone.utc)
+        return self.get_history(end - timedelta(hours=hours), end, max_points)
+
+    def get_history(self, start: datetime, end: datetime, max_points=None):
+        """Chronological readings in (start, end], both UTC.
+
+        Spans up to RAW_HISTORY_MAX_HOURS return raw rows. Longer spans are
+        built from the hourly rollups, grouped into buckets of whole hours so
+        the result has at most `max_points` rows (DEFAULT_MAX_POINTS if not
+        given); those rows also carry *_min / *_max fields.
+        """
+        span_hours = (end - start).total_seconds() / 3600
+        s, e = start.strftime(TS_FORMAT), end.strftime(TS_FORMAT)
+        with self.get_connection() as conn:
+            if span_hours <= RAW_HISTORY_MAX_HOURS:
                 rows = conn.execute(
                     "SELECT timestamp, temperature, pressure, humidity FROM readings"
-                    " WHERE timestamp > datetime('now', ?) ORDER BY timestamp",
-                    (since,),
+                    " WHERE timestamp > ? AND timestamp <= ? ORDER BY timestamp",
+                    (s, e),
                 ).fetchall()
                 return [dict(r) for r in rows]
 
-            bucket_hours = max(1, math.ceil(hours / max_points)) if max_points else 1
-            bucket = bucket_hours * 3600
+            bucket_hours = max(1, math.ceil(span_hours / (max_points or DEFAULT_MAX_POINTS)))
             rows = conn.execute("""
                 SELECT
                     datetime(CAST(strftime('%s', hour) AS INTEGER) / :b * :b, 'unixepoch')
@@ -189,11 +199,29 @@ class SensorDB:
                     MIN(p_min) AS pressure_min,    MAX(p_max) AS pressure_max,
                     MIN(h_min) AS humidity_min,    MAX(h_max) AS humidity_max
                 FROM readings_hourly
-                WHERE hour >= strftime('%Y-%m-%d %H:00:00', 'now', :since)
+                WHERE hour >= strftime('%Y-%m-%d %H:00:00', :s) AND hour <= :e
                 GROUP BY 1
                 ORDER BY 1
-            """, {"b": bucket, "since": since}).fetchall()
+            """, {"b": bucket_hours * 3600, "s": s, "e": e}).fetchall()
             return [dict(r) for r in rows]
+
+    def iter_raw(self, start: datetime, end: datetime, chunk=2000):
+        """Yield raw rows in (start, end] as tuples, a chunk at a time (for CSV export).
+
+        The connection is opened on whichever thread first iterates, and may be
+        resumed on another, hence check_same_thread=False.
+        """
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+        try:
+            cur = conn.execute(
+                "SELECT timestamp, temperature, humidity, pressure FROM readings"
+                " WHERE timestamp > ? AND timestamp <= ? ORDER BY timestamp",
+                (start.strftime(TS_FORMAT), end.strftime(TS_FORMAT)),
+            )
+            while rows := cur.fetchmany(chunk):
+                yield rows
+        finally:
+            conn.close()
 
     def get_stats(self, hours=24):
         """Min / max / mean of each quantity over the last `hours`, computed in SQL."""
