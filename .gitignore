@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+
+# Runtime data lives only on the Pi
+data/
+logs/
