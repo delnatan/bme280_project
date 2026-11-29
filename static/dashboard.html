@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BME280 Monitor</title>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="/vendor/chart-4.4.7.umd.js"></script>
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -32,6 +32,18 @@
         header { margin-bottom: 20px; }
         header h1 { font-size: 1.25rem; font-weight: 700; }
         #status { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+
+        #stale {
+            display: none;
+            background: #fef3c7;
+            color: #92400e;
+            border: 1px solid #fcd34d;
+            border-radius: 10px;
+            padding: 10px 14px;
+            font-size: 0.85rem;
+            margin-bottom: 14px;
+        }
+        #stale.show { display: block; }
 
         /* ── Reading cards ── */
         .cards {
@@ -136,6 +148,8 @@
         <h1>BME280 Environmental Monitor</h1>
         <div id="status">Loading…</div>
     </header>
+
+    <div id="stale" role="status"></div>
 
     <div class="cards">
         <div class="card t">
@@ -309,21 +323,71 @@
         // API returns chronological (ASC) order — no reversal needed.
     }
 
+    let current = null;
+
     async function updateCurrent() {
         const c = await fetch('/api/current').then(r => r.json());
         if (c.error) return;
+        current = c;
+        renderCurrent();
+    }
+
+    function renderCurrent() {
+        if (!current) return;
+        const c = current;
         document.getElementById('v-temp').textContent = unit === 'F' ? toF(c.temperature) : c.temperature;
         document.getElementById('v-hum').textContent  = c.humidity;
         document.getElementById('v-pres').textContent = c.pressure;
         document.getElementById('u-lbl').textContent  = unit === 'F' ? '°F' : '°C';
         document.getElementById('status').textContent =
             `Last reading: ${parseUTC(c.timestamp).toLocaleString()}`;
+
+        // Warn when readings stop arriving (more than two intervals overdue).
+        const ageS = (Date.now() - parseUTC(c.timestamp)) / 1000;
+        const banner = document.getElementById('stale');
+        if (ageS > 2 * c.interval_seconds + 60) {
+            banner.textContent = `No new readings since ${parseUTC(c.timestamp).toLocaleString()}. ` +
+                'The sensor or logging service may have stopped.';
+            banner.classList.add('show');
+        } else {
+            banner.classList.remove('show');
+        }
+    }
+
+    // ── Refresh scheduling ──
+    // Fetch right after the next reading is due instead of on a fixed timer,
+    // and skip refreshes entirely while the tab is hidden. Requests between
+    // readings are answered with a cheap 304 by the server.
+    let refreshTimer = null;
+
+    function scheduleRefresh() {
+        clearTimeout(refreshTimer);
+        if (document.hidden) return;
+        let delay = 60 * 1000;                       // fallback / stale polling
+        if (current) {
+            const due = parseUTC(current.timestamp).getTime()
+                      + current.interval_seconds * 1000 + 15 * 1000;
+            delay = Math.max(due - Date.now(), 60 * 1000);
+        }
+        refreshTimer = setTimeout(fullUpdate, delay);
     }
 
     async function fullUpdate() {
-        await Promise.all([updateCurrent(), fetchHistory()]);
-        renderCharts();
+        try {
+            await Promise.all([updateCurrent(), fetchHistory()]);
+            renderCharts();
+        } catch (e) {
+            document.getElementById('status').textContent = 'Could not reach the server; retrying…';
+        }
+        scheduleRefresh();
     }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { clearTimeout(refreshTimer); return; }
+        // Back in view: refresh now if a reading has arrived since, else reschedule.
+        const due = current ? parseUTC(current.timestamp).getTime() + current.interval_seconds * 1000 : 0;
+        if (Date.now() >= due) fullUpdate(); else scheduleRefresh();
+    });
 
     // Range selector
     document.getElementById('range-seg').addEventListener('click', e => {
@@ -342,13 +406,11 @@
         document.querySelectorAll('#unit-seg button').forEach(b => b.classList.remove('on'));
         btn.classList.add('on');
         unit = btn.dataset.u;
-        updateCurrent();
+        renderCurrent();
         renderCharts();
     });
 
-    // Initial load, then auto-refresh every 5 minutes (matches sensor interval).
     fullUpdate();
-    setInterval(fullUpdate, 5 * 60 * 1000);
 </script>
 </body>
 </html>

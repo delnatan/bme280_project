@@ -1,20 +1,29 @@
 import asyncio
+import gzip
+import hashlib
+import json
 import logging
 import socket
-from contextlib import asynccontextmanager
-from pathlib import Path
 import sys
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "src"))
 sys.path.append(str(Path(__file__).parent.parent))
 
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import JSONResponse, Response
 
 from database import SensorDB
-from sensor import BME280Sensor
-from config import WEB_HOST, WEB_PORT, READING_INTERVAL_MINUTES, CLEANUP_DAYS
+from config import (
+    CLEANUP_DAYS,
+    MAX_HISTORY_HOURS,
+    READING_INTERVAL_MINUTES,
+    WEB_HOST,
+    WEB_PORT,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,8 +32,90 @@ logging.basicConfig(
 )
 log = logging.getLogger("bme280")
 
+STATIC_DIR = Path(__file__).parent.parent / "static"
+INTERVAL_S = READING_INTERVAL_MINUTES * 60
+SENSOR_RETRY_S = 60
+
 _db: SensorDB = None
 
+# Bumped whenever a reading is inserted; part of every API cache key, so a
+# repeat request between readings is answered from memory (or with a 304)
+# without touching SQLite.
+_data_version = 0
+
+_state = {
+    "started_at": None,
+    "sensor_ok": False,
+    "last_success": None,
+    "last_error": None,
+    "consecutive_failures": 0,
+    "tasks": [],
+}
+
+
+# ── Response helpers ─────────────────────────────────────────────────────
+
+class _Encoded:
+    """A response body held in memory, with its gzip form and ETag."""
+
+    __slots__ = ("body", "gz", "etag", "media_type")
+
+    def __init__(self, body: bytes, media_type: str):
+        self.body = body
+        self.media_type = media_type
+        self.etag = '"%s"' % hashlib.blake2s(body, digest_size=8).hexdigest()
+        self.gz = gzip.compress(body, compresslevel=6) if len(body) > 1024 else None
+
+
+def _send(request: Request, enc: _Encoded, cache_control: str) -> Response:
+    headers = {"ETag": enc.etag, "Cache-Control": cache_control, "Vary": "Accept-Encoding"}
+    if request.headers.get("if-none-match") == enc.etag:
+        return Response(status_code=304, headers=headers)
+    if enc.gz is not None and "gzip" in request.headers.get("accept-encoding", ""):
+        headers["Content-Encoding"] = "gzip"
+        return Response(enc.gz, media_type=enc.media_type, headers=headers)
+    return Response(enc.body, media_type=enc.media_type, headers=headers)
+
+
+class _LRU(OrderedDict):
+    def __init__(self, maxsize: int):
+        super().__init__()
+        self.maxsize = maxsize
+
+    def put(self, key, value):
+        self[key] = value
+        self.move_to_end(key)
+        while len(self) > self.maxsize:
+            self.popitem(last=False)
+
+
+_api_cache = _LRU(maxsize=32)
+
+
+async def _cached_json(request: Request, key: tuple, compute) -> Response:
+    """Serve compute()'s JSON, computing it at most once per data version."""
+    full_key = key + (_data_version,)
+    enc = _api_cache.get(full_key)
+    if enc is None:
+        data = await asyncio.to_thread(compute)
+        body = json.dumps(data, separators=(",", ":")).encode()
+        enc = await asyncio.to_thread(_Encoded, body, "application/json")
+        _api_cache.put(full_key, enc)
+    # no-cache = "store it, but revalidate every time" (cheap 304 via ETag).
+    return _send(request, enc, "no-cache")
+
+
+# Static assets are read and gzipped once at startup.
+_assets: dict[str, _Encoded] = {}
+
+
+def _load_assets():
+    _assets["/"] = _Encoded((STATIC_DIR / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
+    for f in sorted((STATIC_DIR / "vendor").glob("*.js")):
+        _assets[f"/vendor/{f.name}"] = _Encoded(f.read_bytes(), "application/javascript")
+
+
+# ── Background loops ─────────────────────────────────────────────────────
 
 def _get_local_ip() -> str:
     try:
@@ -35,30 +126,51 @@ def _get_local_ip() -> str:
         return "unknown"
 
 
-async def _sensor_loop(sensor: BME280Sensor, db: SensorDB) -> None:
+def _record_failure(msg: str) -> None:
+    _state["sensor_ok"] = False
+    _state["last_error"] = msg
+    _state["consecutive_failures"] += 1
+
+
+async def _sensor_loop(db: SensorDB) -> None:
+    # Imported here so the web app (history, health) still runs if the sensor
+    # libraries or hardware are unavailable.
+    from sensor import BME280Sensor
+
+    global _data_version
+    sensor = None
     log.info("Sensor loop started (interval: %d min)", READING_INTERVAL_MINUTES)
-    reading_count = 0
-    while True:
-        try:
-            reading = await asyncio.to_thread(sensor.read_sensor)
-            await asyncio.to_thread(
-                db.insert_reading,
-                reading["temperature"],
-                reading["pressure"],
-                reading["humidity"],
-            )
-            reading_count += 1
-            log.info(
-                "%.2f°C  %.1f%% RH  %.2f hPa",
-                reading["temperature"],
-                reading["humidity"],
-                reading["pressure"],
-            )
-            if reading_count % 10 == 0:
-                log.info("Dashboard: http://%s:%d", _get_local_ip(), WEB_PORT)
-        except Exception:
-            log.exception("Failed to read sensor")
-        await asyncio.sleep(READING_INTERVAL_MINUTES * 60)
+    try:
+        while True:
+            if sensor is None:
+                try:
+                    sensor = await asyncio.to_thread(BME280Sensor)
+                except Exception as e:
+                    log.exception("Sensor init failed; retrying in %ds", SENSOR_RETRY_S)
+                    _record_failure(f"init: {e}")
+                    await asyncio.sleep(SENSOR_RETRY_S)
+                    continue
+            try:
+                reading = await asyncio.to_thread(sensor.read_sensor)
+                _data_version = await asyncio.to_thread(
+                    db.insert_reading,
+                    reading["temperature"],
+                    reading["pressure"],
+                    reading["humidity"],
+                )
+                _state.update(sensor_ok=True, last_success=datetime.now(timezone.utc),
+                              consecutive_failures=0)
+                log.info(
+                    "%.2f°C  %.1f%% RH  %.2f hPa",
+                    reading["temperature"], reading["humidity"], reading["pressure"],
+                )
+            except Exception as e:
+                log.exception("Failed to read sensor")
+                _record_failure(f"read: {e}")
+            await asyncio.sleep(INTERVAL_S)
+    finally:
+        if sensor is not None:
+            sensor.close()
 
 
 async def _cleanup_loop(db: SensorDB) -> None:
@@ -74,81 +186,112 @@ async def _cleanup_loop(db: SensorDB) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _db
-    sensor = BME280Sensor()
-    _db = SensorDB()
-
-    tasks = [
-        asyncio.create_task(_sensor_loop(sensor, _db)),
+    global _db, _data_version
+    _state["started_at"] = datetime.now(timezone.utc)
+    _db = await asyncio.to_thread(SensorDB)
+    _data_version = await asyncio.to_thread(_db.get_latest_id)
+    await asyncio.to_thread(_load_assets)
+    _state["tasks"] = [
+        asyncio.create_task(_sensor_loop(_db)),
         asyncio.create_task(_cleanup_loop(_db)),
     ]
     log.info("Dashboard: http://%s:%d", _get_local_ip(), WEB_PORT)
 
     yield
 
-    for t in tasks:
+    for t in _state["tasks"]:
         t.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    sensor.close()
+    await asyncio.gather(*_state["tasks"], return_exceptions=True)
     log.info("Shutdown complete")
 
 
 app = FastAPI(title="BME280 Environmental Dashboard", lifespan=lifespan)
+# FastAPI < 0.93 (Debian bookworm ships 0.92) silently ignores the lifespan=
+# kwarg; setting it on the router directly works on old and new versions.
+app.router.lifespan_context = lifespan
 
 
-@app.get("/api/current")
-async def get_current_reading():
-    reading = await asyncio.to_thread(_db.get_latest_reading)
+# ── API ──────────────────────────────────────────────────────────────────
+
+def _current_payload():
+    reading = _db.get_latest_reading()
     if reading is None:
-        return {"error": "No readings yet"}
+        return {"error": "No readings yet", "interval_seconds": INTERVAL_S}
+    reading["interval_seconds"] = INTERVAL_S
     return reading
 
 
+@app.get("/api/current")
+async def get_current_reading(request: Request):
+    return await _cached_json(request, ("current",), _current_payload)
+
+
 @app.get("/api/history")
-async def get_history(hours: int = 24, max_points: int | None = None):
-    return await asyncio.to_thread(_db.get_recent_readings, hours, max_points)
+async def get_history(
+    request: Request,
+    hours: int = Query(24, ge=1, le=MAX_HISTORY_HOURS),
+    max_points: int | None = Query(None, ge=10, le=2000),
+):
+    return await _cached_json(
+        request, ("history", hours, max_points),
+        lambda: _db.get_recent_readings(hours, max_points),
+    )
 
 
 @app.get("/api/stats")
-async def get_stats(hours: int = 24, temp_unit: str = "C"):
-    readings = await asyncio.to_thread(_db.get_recent_readings, hours)
-    if not readings:
-        return {"error": "No data available"}
+async def get_stats(request: Request, hours: int = Query(24, ge=1, le=MAX_HISTORY_HOURS)):
+    return await _cached_json(
+        request, ("stats", hours),
+        lambda: _db.get_stats(hours) or {"error": "No data available"},
+    )
 
-    temps = [r["temperature"] for r in readings]
-    humidities = [r["humidity"] for r in readings]
-    pressures = [r["pressure"] for r in readings]
 
-    if temp_unit.upper() == "F":
-        temps = [t * 9 / 5 + 32 for t in temps]
+@app.get("/api/health")
+async def health():
+    now = datetime.now(timezone.utc)
+    latest = await asyncio.to_thread(_db.get_latest_reading)
+    age_s = None
+    if latest:
+        ts = datetime.strptime(latest["timestamp"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        age_s = int((now - ts).total_seconds())
 
-    return {
-        "count": len(readings),
-        "temperature": {
-            "min": round(min(temps), 2),
-            "max": round(max(temps), 2),
-            "avg": round(sum(temps) / len(temps), 2),
-            "unit": temp_unit.upper(),
-        },
-        "humidity": {
-            "min": round(min(humidities), 2),
-            "max": round(max(humidities), 2),
-            "avg": round(sum(humidities) / len(humidities), 2),
-        },
-        "pressure": {
-            "min": round(min(pressures), 2),
-            "max": round(max(pressures), 2),
-            "avg": round(sum(pressures) / len(pressures), 2),
-        },
+    tasks = _state["tasks"]
+    loop_running = bool(tasks) and not tasks[0].done()
+    stale = age_s is None or age_s > 2 * INTERVAL_S + 60
+    ok = loop_running and _state["sensor_ok"] and not stale
+
+    last_success = _state["last_success"]
+    body = {
+        "status": "ok" if ok else "degraded",
+        "sensor_loop_running": loop_running,
+        "sensor_ok": _state["sensor_ok"],
+        "consecutive_failures": _state["consecutive_failures"],
+        "last_error": _state["last_error"],
+        "last_success": last_success.strftime("%Y-%m-%d %H:%M:%S") if last_success else None,
+        "last_reading": latest["timestamp"] if latest else None,
+        "last_reading_age_seconds": age_s,
+        "stale": stale,
+        "interval_seconds": INTERVAL_S,
+        "uptime_seconds": int((now - _state["started_at"]).total_seconds()),
     }
+    return JSONResponse(body, status_code=200 if ok else 503,
+                        headers={"Cache-Control": "no-store"})
 
 
-@app.get("/", response_class=HTMLResponse)
-async def dashboard():
-    return (Path(__file__).parent.parent / "static" / "dashboard.html").read_text()
+# ── Pages and assets ─────────────────────────────────────────────────────
+
+@app.get("/")
+async def dashboard(request: Request):
+    return _send(request, _assets["/"], "no-cache")
 
 
-app.mount("/static", StaticFiles(directory=str(Path(__file__).parent.parent / "static")), name="static")
+@app.get("/vendor/{name}")
+async def vendor_asset(request: Request, name: str):
+    enc = _assets.get(f"/vendor/{name}")
+    if enc is None:
+        return Response(status_code=404)
+    # Vendored files carry their version in the name, so they never change.
+    return _send(request, enc, "public, max-age=31536000, immutable")
 
 
 if __name__ == "__main__":
